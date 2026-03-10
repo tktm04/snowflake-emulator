@@ -134,6 +134,7 @@ func (h *QueryHandler) executeDML(w http.ResponseWriter, ctx context.Context, se
 			QueryID:           queryID,
 			SQLState:          apierror.SQLStateSuccess,
 			StatementTypeID:   int64(stmtTypeID),
+			RowSet:            [][]string{},
 			Total:             result.RowsAffected,
 			Returned:          0,
 			QueryResultFormat: config.QueryResultFormatJSON,
