@@ -2,10 +2,39 @@ package query
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/blastrain/vitess-sqlparser/sqlparser"
 )
+
+// ddlTypeReplacements maps Snowflake DDL type names to DuckDB equivalents.
+// Applied before DDL statements are executed against DuckDB.
+var ddlTypeReplacements = []struct {
+	re *regexp.Regexp
+	to string
+}{
+	{regexp.MustCompile(`(?i)\bTIMESTAMP_NTZ\b`), "TIMESTAMP"},
+	{regexp.MustCompile(`(?i)\bTIMESTAMP_LTZ\b`), "TIMESTAMPTZ"},
+	{regexp.MustCompile(`(?i)\bTIMESTAMP_TZ\b`), "TIMESTAMPTZ"},
+	{regexp.MustCompile(`(?i)\bVARIANT\b`), "JSON"},
+	{regexp.MustCompile(`(?i)\bOBJECT\b`), "JSON"},
+	{regexp.MustCompile(`(?i)\bSTRING\b`), "VARCHAR"},
+	{regexp.MustCompile(`(?i)\bNUMBER\b`), "DECIMAL"},
+}
+
+// normalizeDDLTypes replaces Snowflake-specific type names and functions with DuckDB equivalents in DDL statements.
+func normalizeDDLTypes(sql string) string {
+	for _, r := range ddlTypeReplacements {
+		sql = r.re.ReplaceAllString(sql, r.to)
+	}
+	// DuckDB uses CURRENT_TIMESTAMP without parentheses
+	sql = strings.ReplaceAll(sql, "CURRENT_TIMESTAMP()", "CURRENT_TIMESTAMP")
+	sql = strings.ReplaceAll(sql, "current_timestamp()", "CURRENT_TIMESTAMP")
+	sql = strings.ReplaceAll(sql, "CURRENT_DATE()", "CURRENT_DATE")
+	sql = strings.ReplaceAll(sql, "current_date()", "CURRENT_DATE")
+	return sql
+}
 
 // Translator converts Snowflake SQL to DuckDB-compatible SQL using AST manipulation.
 type Translator struct {
@@ -102,6 +131,12 @@ func (t *Translator) Translate(sql string) (string, error) {
 	// Trim whitespace
 	sql = strings.TrimSpace(sql)
 
+	// Normalize Snowflake-specific table types: CREATE HYBRID TABLE → CREATE TABLE
+	// DuckDB does not support HYBRID TABLE; treat it as a regular table
+	if i := strings.Index(strings.ToUpper(sql), "CREATE HYBRID TABLE"); i != -1 {
+		sql = sql[:i] + "CREATE TABLE" + sql[i+len("CREATE HYBRID TABLE"):]
+	}
+
 	// Skip AST transformation for DDL statements - they don't need function translation
 	// and the sqlparser adds unwanted backticks when serializing back to string
 	// Also skip SHOW/DESCRIBE/EXPLAIN which cause vitess-sqlparser to panic
@@ -114,7 +149,8 @@ func (t *Translator) Translate(sql string) (string, error) {
 		strings.HasPrefix(upperSQL, "DESCRIBE ") ||
 		strings.HasPrefix(upperSQL, "DESC ") ||
 		strings.HasPrefix(upperSQL, "EXPLAIN ") {
-		return sql, nil
+		// Normalize Snowflake-specific type names to DuckDB equivalents in DDL
+		return normalizeDDLTypes(sql), nil
 	}
 
 	// Parse the SQL statement into an AST
