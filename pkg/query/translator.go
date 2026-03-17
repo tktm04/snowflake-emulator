@@ -8,6 +8,47 @@ import (
 	"github.com/blastrain/vitess-sqlparser/sqlparser"
 )
 
+// variantAccessWithCast matches Snowflake VARIANT access with cast: COL:field::TYPE or table.COL:field.nested::TYPE(n,m)
+var variantAccessWithCast = regexp.MustCompile(`((?:\w+\.)?\w+):(\w+(?:\.\w+)*)::(\w+(?:\([^)]*\))?)`)
+
+// variantAccessNoCast matches Snowflake VARIANT access without cast: COL:field or table.COL:field.nested
+var variantAccessNoCast = regexp.MustCompile(`((?:\w+\.)?\w+):(\w+(?:\.\w+)*)`)
+
+// normalizeVariantAccess converts Snowflake VARIANT access syntax to DuckDB JSON functions.
+// e.g. CUSTOMER_INFO:studentName::VARCHAR → CAST(json_extract_string(CUSTOMER_INFO, '$.studentName') AS VARCHAR)
+// e.g. CUSTOMER_INFO:a.b → json_extract_string(CUSTOMER_INFO, '$.a.b')
+func normalizeVariantAccess(sql string) string {
+	// First handle with cast (must come before no-cast to avoid partial match)
+	sql = variantAccessWithCast.ReplaceAllStringFunc(sql, func(match string) string {
+		parts := variantAccessWithCast.FindStringSubmatch(match)
+		col, path, typeName := parts[1], parts[2], parts[3]
+		// Normalize Snowflake type names in cast (e.g. NUMBER → DECIMAL)
+		typeName = normalizeCastType(typeName)
+		return fmt.Sprintf("CAST(json_extract_string(%s, '$.%s') AS %s)", col, path, typeName)
+	})
+	// Then handle without cast
+	sql = variantAccessNoCast.ReplaceAllStringFunc(sql, func(match string) string {
+		parts := variantAccessNoCast.FindStringSubmatch(match)
+		col, path := parts[1], parts[2]
+		return fmt.Sprintf("json_extract_string(%s, '$.%s')", col, path)
+	})
+	return sql
+}
+
+// normalizeCastType converts a Snowflake type name to its DuckDB equivalent for use in CAST.
+func normalizeCastType(typeName string) string {
+	// Extract base type (without precision/scale) for matching
+	upper := strings.ToUpper(typeName)
+	for _, r := range ddlTypeReplacements {
+		upper2 := r.re.ReplaceAllString(upper, r.to)
+		if upper2 != upper {
+			// Re-apply to original to preserve case of precision part
+			return r.re.ReplaceAllString(typeName, r.to)
+		}
+	}
+	return typeName
+}
+
 // ddlTypeReplacements maps Snowflake DDL type names to DuckDB equivalents.
 // Applied before DDL statements are executed against DuckDB.
 var ddlTypeReplacements = []struct {
@@ -136,6 +177,9 @@ func (t *Translator) Translate(sql string) (string, error) {
 	if i := strings.Index(strings.ToUpper(sql), "CREATE HYBRID TABLE"); i != -1 {
 		sql = sql[:i] + "CREATE TABLE" + sql[i+len("CREATE HYBRID TABLE"):]
 	}
+
+	// Convert Snowflake VARIANT access syntax (COL:field::TYPE) before parsing
+	sql = normalizeVariantAccess(sql)
 
 	// Skip AST transformation for DDL statements - they don't need function translation
 	// and the sqlparser adds unwanted backticks when serializing back to string
