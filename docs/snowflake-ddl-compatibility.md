@@ -12,8 +12,8 @@ Node.js 向け Snowflake SDK (`snowflake-sdk`) からエミュレータに接続
 
 | ファイル | 変更の種類 | 内容 |
 |---------|-----------|------|
-| `pkg/query/translator.go` | 機能追加 | HYBRID TABLE 変換、DDL 型名正規化 |
-| `pkg/query/hybrid_table_test.go` | 新規追加 | HYBRID TABLE 変換のユニットテスト |
+| `pkg/query/translator.go` | 機能追加 | HYBRID TABLE 変換、DDL 型名正規化、VARIANT アクセス構文変換 |
+| `pkg/query/hybrid_table_test.go` | 新規追加 | HYBRID TABLE 変換・VARIANT アクセス変換のユニットテスト |
 | `server/types/types.go` | バグ修正 + 型修正 | `rowset` の `omitempty` 削除、`Bindings` の型を `BindingValue` に変更 |
 | `server/types/types_test.go` | テスト修正 | `Bindings` の型変更に伴うテスト修正 |
 | `server/handlers/query.go` | バグ修正 + 機能追加 | `rowset: []` 追加、バインドパラメータ対応 |
@@ -27,6 +27,7 @@ Node.js 向け Snowflake SDK (`snowflake-sdk`) からエミュレータに接続
 | `77e227e` | Node.js SDK 互換性修正 + データ永続化 |
 | `307cde2` | ドキュメント更新 |
 | `24859c5` | バインドパラメータ対応 |
+| `3917e12` | VARIANT アクセス構文の変換対応 |
 
 ---
 
@@ -105,7 +106,26 @@ CREATE TABLE users (id VARCHAR(64) PRIMARY KEY, ...);
 
 ---
 
-### 5. graceful shutdown によるデータ永続化
+### 5. VARIANT アクセス構文の変換
+
+**ファイル:** `pkg/query/translator.go`, `pkg/query/hybrid_table_test.go`
+
+**なぜ必要だったか:** Snowflake では VARIANT（JSON）カラムのフィールドに `COL:field` 構文でアクセスし、`::TYPE` でキャストする。この構文は DuckDB にはなく、vitess-sqlparser もパースできないため、AST 変換前に文字列置換で DuckDB の JSON 関数に変換する必要があった。
+
+**変換ルール:**
+
+| Snowflake 構文 | DuckDB 変換後 |
+|---|---|
+| `COL:field::TYPE` | `CAST(json_extract_string(COL, '$.field') AS TYPE)` |
+| `COL:field` | `json_extract_string(COL, '$.field')` |
+| `table.COL:field::TYPE` | `CAST(json_extract_string(table.COL, '$.field') AS TYPE)` |
+| `COL:a.b.c::TYPE` | `CAST(json_extract_string(COL, '$.a.b.c') AS TYPE)` |
+
+キャスト先の型名も正規化される（例: `::NUMBER` → `::DECIMAL`）。
+
+---
+
+### 6. graceful shutdown によるデータ永続化
 
 **ファイル:** `cmd/server/main.go`
 
@@ -128,6 +148,7 @@ DB_PATH=/tmp/snowflake-emulator.db PORT=8082 go run ./cmd/server/
 - Node.js バックエンドから `snowflake-sdk` 経由で接続・クエリ実行が可能
 - 0 行の SELECT 結果でもエラーなく `[]` が返る
 - バインドパラメータ付きクエリ（`:1` / `?` プレースホルダー）が正常に動作
+- VARIANT アクセス構文（`COL:field::TYPE`）が DuckDB JSON 関数に正しく変換される
 - ファイル DB 使用時、graceful shutdown 後にデータが保持される
 
 ---
@@ -139,4 +160,5 @@ DB_PATH=/tmp/snowflake-emulator.db PORT=8082 go run ./cmd/server/
   - 行単位のルックアップ高速化などの Hybrid Table 固有の性能特性はエミュレートされません
 - `RENAME COLUMN` は他テーブルの外部キーが参照している場合、DuckDB の依存関係チェックでブロックされます（最終スキーマで最初から作成して回避）
 - `kill -9` での強制終了は WAL がコミットされずデータが消えることがあります（必ず SIGTERM で停止）
+- INSERT 文で JSON 文字列内のダブルクォートが `\"` にエスケープされる既知の問題があります（vitess-sqlparser 起因）。バインドパラメータを使っても同様です
 - これはあくまでローカル開発・テスト用の互換対応です。本番 Snowflake との挙動の違いに注意してください
