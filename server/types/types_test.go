@@ -71,7 +71,7 @@ func TestQueryRequestJSON(t *testing.T) {
 	input := `{
 		"sqlText": "SELECT * FROM test_table",
 		"bindings": {
-			"param1": "value1"
+			"1": {"type": "TEXT", "value": "hello"}
 		}
 	}`
 
@@ -83,8 +83,9 @@ func TestQueryRequestJSON(t *testing.T) {
 	if req.SQLText != "SELECT * FROM test_table" {
 		t.Errorf("Expected SQLText='SELECT * FROM test_table', got %s", req.SQLText)
 	}
-	if req.Bindings["param1"] != "value1" {
-		t.Errorf("Expected bindings[param1]=value1, got %v", req.Bindings["param1"])
+	b := req.Bindings["1"]
+	if b == nil || b.Type != "TEXT" || b.Value != "hello" {
+		t.Errorf("Expected bindings[1]={TEXT, hello}, got %v", b)
 	}
 }
 
