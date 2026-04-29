@@ -19,6 +19,9 @@ coverage.*
 *.coverprofile
 profile.cov
 
+# Log files
+*.log
+
 # Dependency directories (remove the comment below to include it)
 vendor/
 
