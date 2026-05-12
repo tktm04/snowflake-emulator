@@ -49,6 +49,17 @@ func normalizeCastType(typeName string) string {
 	return typeName
 }
 
+// alterDropConstraintRegex matches `ALTER TABLE ... DROP CONSTRAINT ...` which DuckDB does not support.
+var alterDropConstraintRegex = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+\S+\s+DROP\s+CONSTRAINT\s+\S+\s*;?\s*$`)
+
+// autoincrementClauseRegex matches Snowflake AUTOINCREMENT modifiers (with optional START/INCREMENT/ORDER).
+// DuckDB does not parse this syntax; we strip the whole clause so the column becomes a plain numeric column.
+var autoincrementClauseRegex = regexp.MustCompile(`(?i)\bAUTOINCREMENT(?:\s+START\s+\d+)?(?:\s+INCREMENT\s+\d+)?(?:\s+(?:NOORDER|ORDER))?`)
+
+// dynamicTableRegex matches Snowflake `CREATE [OR REPLACE] DYNAMIC TABLE name TARGET_LAG = '...' WAREHOUSE = X AS`
+// DuckDB has no DYNAMIC TABLE; convert to a regular CREATE OR REPLACE TABLE ... AS that just materializes the SELECT once.
+var dynamicTableRegex = regexp.MustCompile(`(?is)CREATE\s+(?:OR\s+REPLACE\s+)?DYNAMIC\s+TABLE\s+(\S+)\s+TARGET_LAG\s*=\s*'[^']*'\s+WAREHOUSE\s*=\s*\S+\s+AS`)
+
 // ddlTypeReplacements maps Snowflake DDL type names to DuckDB equivalents.
 // Applied before DDL statements are executed against DuckDB.
 var ddlTypeReplacements = []struct {
@@ -74,6 +85,8 @@ func normalizeDDLTypes(sql string) string {
 	sql = strings.ReplaceAll(sql, "current_timestamp()", "CURRENT_TIMESTAMP")
 	sql = strings.ReplaceAll(sql, "CURRENT_DATE()", "CURRENT_DATE")
 	sql = strings.ReplaceAll(sql, "current_date()", "CURRENT_DATE")
+	// Snowflake の AUTOINCREMENT 系修飾子を除去（DuckDB は未対応のためカラムを通常型に縮退）
+	sql = autoincrementClauseRegex.ReplaceAllString(sql, "")
 	return sql
 }
 
@@ -176,6 +189,16 @@ func (t *Translator) Translate(sql string) (string, error) {
 	// DuckDB does not support HYBRID TABLE; treat it as a regular table
 	if i := strings.Index(strings.ToUpper(sql), "CREATE HYBRID TABLE"); i != -1 {
 		sql = sql[:i] + "CREATE TABLE" + sql[i+len("CREATE HYBRID TABLE"):]
+	}
+
+	// CREATE [OR REPLACE] DYNAMIC TABLE ... TARGET_LAG = '...' WAREHOUSE = ... AS
+	// → CREATE OR REPLACE TABLE name AS （DuckDB に DYNAMIC TABLE 概念がないため通常テーブル化）
+	sql = dynamicTableRegex.ReplaceAllString(sql, "CREATE OR REPLACE TABLE $1 AS")
+
+	// DuckDB は ALTER TABLE ... DROP CONSTRAINT 未対応。constraint は本物 Snowflake でも
+	// HYBRID TABLE 上で擬似的にしか動かないため、emulator では no-op SELECT に置き換える。
+	if alterDropConstraintRegex.MatchString(sql) {
+		return "SELECT 'noop' AS status", nil
 	}
 
 	// Convert Snowflake VARIANT access syntax (COL:field::TYPE) before parsing

@@ -1,0 +1,39 @@
+# syntax=docker/dockerfile:1.7
+#
+# Dockerfile.runsql
+#
+# cmd/run-sql バイナリ（SQL ファイルをまとめてエミュレータに流す migration runner）の
+# Docker イメージを作る。CGO 不要なので軽量。
+
+FROM golang:1.24-bookworm AS builder
+
+WORKDIR /src
+
+RUN --mount=type=bind,source=go.mod,target=go.mod,ro \
+    --mount=type=bind,source=go.sum,target=go.sum,ro \
+    --mount=type=cache,target=/go/pkg/mod \
+    go mod download
+
+RUN --mount=type=bind,source=.,target=/src,ro \
+    --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build \
+      -trimpath \
+      -buildvcs=false \
+      -ldflags="-s -w" \
+      -o /run-sql \
+      ./cmd/run-sql
+
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd -u 10001 -g root -d /nonexistent -s /usr/sbin/nologin --no-create-home runner
+
+WORKDIR /app
+COPY --from=builder /run-sql .
+USER runner
+
+ENTRYPOINT ["./run-sql"]
