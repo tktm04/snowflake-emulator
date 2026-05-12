@@ -63,6 +63,16 @@ var dynamicTableRegex = regexp.MustCompile(`(?is)CREATE\s+(?:OR\s+REPLACE\s+)?DY
 // clusterByRegex matches Snowflake `CLUSTER BY (...)` clause which DuckDB does not support.
 var clusterByRegex = regexp.MustCompile(`(?is)\bCLUSTER\s+BY\s*\([^)]*\)`)
 
+// grantRevokeRegex matches `GRANT ... TO ...` and `REVOKE ... FROM ...` 文全体（先頭から ; までを 1 文として扱う）。
+// emulator では権限制御を行わないため no-op SELECT に置換する。
+// 例: GRANT SELECT ON TABLE foo TO ROLE bar;
+//     REVOKE INSERT ON SCHEMA s FROM ROLE r;
+var grantRevokeRegex = regexp.MustCompile(`(?is)^\s*(?:GRANT|REVOKE)\s+.*?;?\s*$`)
+
+// useNoopRegex matches `USE WAREHOUSE ...` と `USE ROLE ...` を no-op SELECT に置換するためのパターン。
+// USE DATABASE / USE SCHEMA は DuckDB がそれぞれ対応しているのでここでは触らない。
+var useNoopRegex = regexp.MustCompile(`(?is)^\s*USE\s+(?:WAREHOUSE|ROLE)\s+\S+\s*;?\s*$`)
+
 // ddlTypeReplacements maps Snowflake DDL type names to DuckDB equivalents.
 // Applied before DDL statements are executed against DuckDB.
 var ddlTypeReplacements = []struct {
@@ -203,6 +213,17 @@ func (t *Translator) Translate(sql string) (string, error) {
 	// DuckDB は ALTER TABLE ... DROP CONSTRAINT 未対応。constraint は本物 Snowflake でも
 	// HYBRID TABLE 上で擬似的にしか動かないため、emulator では no-op SELECT に置き換える。
 	if alterDropConstraintRegex.MatchString(sql) {
+		return "SELECT 'noop' AS status", nil
+	}
+
+	// GRANT / REVOKE: emulator は権限を持たないため no-op で OK。
+	// migration の流れを止めずに通すだけで充分（CI 用途）。
+	if grantRevokeRegex.MatchString(sql) {
+		return "SELECT 'noop' AS status", nil
+	}
+
+	// USE WAREHOUSE / USE ROLE: emulator にウェアハウス / ロール概念がない。no-op で skip。
+	if useNoopRegex.MatchString(sql) {
 		return "SELECT 'noop' AS status", nil
 	}
 
