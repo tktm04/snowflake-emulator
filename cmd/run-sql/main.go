@@ -21,12 +21,35 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	_ "github.com/snowflakedb/gosnowflake"
 )
+
+// stringSliceFlag は -D KEY=VAL を複数回受け取るための flag.Value 実装。
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string     { return strings.Join(*s, ",") }
+func (s *stringSliceFlag) Set(v string) error { *s = append(*s, v); return nil }
+
+// varRefRegex matches Liquibase 形式の ${VAR} 参照。
+var varRefRegex = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+// substituteVars は subs map を使って ${VAR} を置換する。未定義 VAR はそのまま残し warning を出す。
+func substituteVars(sql string, subs map[string]string) string {
+	return varRefRegex.ReplaceAllStringFunc(sql, func(match string) string {
+		name := varRefRegex.FindStringSubmatch(match)[1]
+		if v, ok := subs[name]; ok {
+			return v
+		}
+		// undefined var: 残しておくと SQL 実行時に parse error になるので分かりやすく `''` に置換
+		log.Printf("WARN: 未定義の ${%s} を空文字に置換", name)
+		return "''"
+	})
+}
 
 func main() {
 	var (
@@ -36,7 +59,19 @@ func main() {
 		stmtTimeout = flag.Duration("stmt-timeout", 60*time.Second, "1 statement あたりのタイムアウト")
 		allowEmpty  = flag.Bool("allow-empty", false, "対象ファイルが 0 件のときエラーにしないか")
 	)
+	var defs stringSliceFlag
+	flag.Var(&defs, "D", "Liquibase 形式の ${VAR} 置換 (例: -D SNOWFLAKE_WAREHOUSE=wh). 複数回指定可")
 	flag.Parse()
+
+	// -D KEY=VAL を map に変換
+	subs := map[string]string{}
+	for _, kv := range defs {
+		parts := strings.SplitN(kv, "=", 2)
+		if len(parts) != 2 {
+			log.Fatalf("--D の形式が不正: %s (KEY=VAL の形式で指定)", kv)
+		}
+		subs[parts[0]] = parts[1]
+	}
 
 	if *dsn == "" {
 		*dsn = os.Getenv("SNOWFLAKE_DSN")
@@ -64,7 +99,7 @@ func main() {
 
 	if *initSQL != "" {
 		log.Printf("=== init-sql ===")
-		for _, s := range splitStatements(*initSQL) {
+		for _, s := range splitStatements(substituteVars(*initSQL, subs)) {
 			ctx, cancel := context.WithTimeout(context.Background(), *stmtTimeout)
 			_, err := db.ExecContext(ctx, s)
 			cancel()
@@ -93,20 +128,20 @@ func main() {
 
 	for _, f := range files {
 		log.Printf("=== %s ===", filepath.Base(f))
-		if err := runFile(db, f, *stmtTimeout); err != nil {
+		if err := runFile(db, f, *stmtTimeout, subs); err != nil {
 			log.Fatalf("%s: %v", filepath.Base(f), err)
 		}
 	}
 	log.Printf("=== %d files applied ===", len(files))
 }
 
-// runFile reads a .sql file, strips comments, and executes each statement.
-func runFile(db *sql.DB, path string, timeout time.Duration) error {
+// runFile reads a .sql file, strips comments + applies ${VAR} substitution, and executes each statement.
+func runFile(db *sql.DB, path string, timeout time.Duration, subs map[string]string) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read: %w", err)
 	}
-	for _, stmt := range splitStatements(string(raw)) {
+	for _, stmt := range splitStatements(substituteVars(string(raw), subs)) {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		_, err := db.ExecContext(ctx, stmt)
 		cancel()

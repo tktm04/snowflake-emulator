@@ -60,6 +60,9 @@ var autoincrementClauseRegex = regexp.MustCompile(`(?i)\bAUTOINCREMENT(?:\s+STAR
 // DuckDB has no DYNAMIC TABLE; convert to a regular CREATE OR REPLACE TABLE ... AS that just materializes the SELECT once.
 var dynamicTableRegex = regexp.MustCompile(`(?is)CREATE\s+(?:OR\s+REPLACE\s+)?DYNAMIC\s+TABLE\s+(\S+)\s+TARGET_LAG\s*=\s*'[^']*'\s+WAREHOUSE\s*=\s*\S+\s+AS`)
 
+// clusterByRegex matches Snowflake `CLUSTER BY (...)` clause which DuckDB does not support.
+var clusterByRegex = regexp.MustCompile(`(?is)\bCLUSTER\s+BY\s*\([^)]*\)`)
+
 // ddlTypeReplacements maps Snowflake DDL type names to DuckDB equivalents.
 // Applied before DDL statements are executed against DuckDB.
 var ddlTypeReplacements = []struct {
@@ -87,6 +90,8 @@ func normalizeDDLTypes(sql string) string {
 	sql = strings.ReplaceAll(sql, "current_date()", "CURRENT_DATE")
 	// Snowflake の AUTOINCREMENT 系修飾子を除去（DuckDB は未対応のためカラムを通常型に縮退）
 	sql = autoincrementClauseRegex.ReplaceAllString(sql, "")
+	// CLUSTER BY (...) を除去（DuckDB 非対応、emulator では性能特性をエミュレートしない）
+	sql = clusterByRegex.ReplaceAllString(sql, "")
 	return sql
 }
 
